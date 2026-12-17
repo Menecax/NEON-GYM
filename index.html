@@ -605,11 +605,32 @@ const S={routines:[],workouts:[],measures:[],custom:[],settings:{...DEF},active:
 const LS='neongym.v1';
 try{const d=JSON.parse(localStorage.getItem(LS)||'null');if(d){for(const k of['routines','workouts','measures','custom'])if(Array.isArray(d[k]))S[k]=d[k];S.settings={...DEF,...(d.settings||{})};S.active=d.active||null}}catch(e){}
 if(!S.settings.seeded&&!S.routines.length)S.routines=cl(SEED);
-let saveT,saveWarn=0;const writeLocal=()=>{try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){if(Date.now()-saveWarn>60000){saveWarn=Date.now();setTimeout(()=>toast('Mémoire du téléphone pleine : exporte une sauvegarde'),0)}}};
-const saveLocal=()=>{clearTimeout(saveT);saveT=setTimeout(writeLocal,120)};
-const flush=()=>{clearTimeout(saveT);writeLocal();savePend();pump(true)};
+/* Plusieurs instances de l’app peuvent être ouvertes (onglet Chrome oublié + app installée).
+   Règle : une instance n’écrit que SES changements (LD), fusionnés avec ce qui est déjà
+   enregistré si quelqu’un d’autre a écrit entre-temps. Jamais d’écrasement à l’aveugle. */
+const getRev=()=>{try{return +localStorage.getItem(LS+'.rev')||0}catch(e){return 0}};
+let myRev=getRev(),dirty=false,saveT,saveWarn=0;const LD=new Set();
+const KEYC0={r:'routines',w:'workouts',m:'measures',x:'custom'};
+function adopt(d,keep){/* d = données enregistrées ; keep = clés modifiées ici à conserver */
+ const T={};for(const c of['routines','workouts','measures','custom'])T[c]=Array.isArray(d?.[c])?d[c]:[];
+ let set={...DEF,...(d?.settings||{})},act=d?.active||null;
+ if(keep){keep.forEach(id=>{if(id==='settings')set=S.settings;else if(id==='active')act=S.active;else{const c=KEYC0[id[0]],k=id.slice(2);if(!c)return;const o=S[c].find(x=>x.id===k),i=T[c].findIndex(x=>x.id===k);if(o){i<0?T[c].push(o):T[c][i]=o}else if(i>=0)T[c].splice(i,1)}})}
+ Object.assign(S,T);S.settings=set;S.active=act;memo.clear();EXL=null}
+function writeLocal(){if(!dirty)return;clearTimeout(saveT);
+ try{const cur=getRev();if(cur!==myRev&&!LD.has('*')){adopt(JSON.parse(localStorage.getItem(LS)||'null'),LD);setTimeout(()=>{if(ui.stack.length)renderSheet();else render()},0)}
+  const js=JSON.stringify(S);localStorage.setItem(LS,js);myRev=cur+1;localStorage.setItem(LS+'.rev',String(myRev));dirty=false;LD.clear();
+  if(S.workouts.length>=snapN()-5){try{localStorage.setItem(LS+'.bak',js)}catch(e){}}}
+ catch(e){if(Date.now()-saveWarn>60000){saveWarn=Date.now();setTimeout(()=>modal('Enregistrement impossible','Le téléphone refuse d’enregistrer tes données (mémoire pleine ?). Exporte tout de suite une sauvegarde depuis les Paramètres.',[['OK','pri']]),0)}}}
+const snapN=()=>{try{return(JSON.parse(localStorage.getItem(LS+'.bak')||'null')?.workouts||[]).length}catch(e){return 0}};
+if(S.workouts.length>snapN()){try{localStorage.setItem(LS+'.bak',localStorage.getItem(LS))}catch(e){}}
+const saveLocal=k=>{dirty=true;if(k)LD.add(k);clearTimeout(saveT);saveT=setTimeout(writeLocal,120)};
+/* une autre instance a enregistré : on reprend ses données (en gardant nos changements non écrits) */
+function syncFromOther(){if(getRev()===myRev)return;if(dirty){writeLocal();return}try{adopt(JSON.parse(localStorage.getItem(LS)||'null'),null);myRev=getRev();if(ui.stack.length)renderSheet();else render()}catch(e){}}
+addEventListener('storage',e=>{if(e.key===LS+'.rev')syncFromOther()});
+addEventListener('pageshow',()=>syncFromOther());
+const flush=()=>{writeLocal();savePend();pump(true)};
 addEventListener('pagehide',()=>flush());
-document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else if(S.active)wake()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else{syncFromOther();if(S.active)wake()}});
 let DB=null,UID=null,DL=null,AS=null,SYNC='local';const tmr={};
 /* File d’envoi vers le compte : on retient seulement les clés à envoyer (persistées),
    la valeur est relue dans l’état au moment de l’envoi. Une clé ne sort de la file
@@ -619,7 +640,7 @@ let PEND=new Set();try{PEND=new Set(JSON.parse(localStorage.getItem(LS+'.pend')|
 const DIRTY={};let pendT,pumpT,inflight=0,backoff=0;
 function savePend(){clearTimeout(pendT);try{localStorage.setItem(LS+'.pend',JSON.stringify([...PEND]))}catch(e){}}
 function valOf(id){if(id==='settings')return S.settings;if(id==='active')return S.active?{a:S.active}:null;const c=KEYC[id[0]],k=id.slice(2),o=c&&S[c].find(x=>x.id===k);return o?{k:c,...o}:null}
-function remote(id){PEND.add(id);DIRTY[id]=(DIRTY[id]||0)+1;clearTimeout(pendT);pendT=setTimeout(savePend,300);clearTimeout(pumpT);pumpT=setTimeout(pump,400)}
+function remote(id){LD.add(id);PEND.add(id);DIRTY[id]=(DIRTY[id]||0)+1;clearTimeout(pendT);pendT=setTimeout(savePend,300);clearTimeout(pumpT);pumpT=setTimeout(pump,400)}
 function pump(now){if(!DB||!UID||backoff>Date.now())return;const todo=[...PEND].filter(id=>!pump.f.has(id));
  for(const id of todo){if(inflight>=(now?8:3))break;inflight++;pump.f.add(id);const v0=DIRTY[id],val=valOf(id),ref=DB.doc('data/users/'+UID+'/'+id);
   Promise.resolve().then(()=>val===null?ref.delete():ref.set(val)).then(()=>{if(DIRTY[id]===v0){PEND.delete(id);clearTimeout(pendT);pendT=setTimeout(savePend,500)}backoff=0;pump.k=0},e=>{console.warn('sync',e);pump.k=Math.min(5,(pump.k||0)+1);backoff=Date.now()+Math.min(20000,500*2**pump.k)})
@@ -657,7 +678,7 @@ async function boot(tries=0){
    const ls=S.settings;Object.assign(S,R);S.settings=PEND.has('settings')?ls:{...DEF,...(set||{})};memo.clear();
    const la=S.active;if(act&&(!la||(act.u||act.start)>=(la.u||la.start)))S.active=act;else if(la)remote('active',{a:la});
    if(!S.settings.seeded&&!S.routines.length)S.routines=cl(SEED);
-   saveLocal();
+   LD.add('*');saveLocal();
   }else if(!snap.metadata?.fromCache&&(S.settings.seeded||S.workouts.length||S.measures.length||S.custom.length))pushAll();
   SYNC='ok';try{localStorage.setItem(LS+'.sync',String(Date.now()))}catch(e){}render();pump();
  }catch(e){console.warn('db',e)}
@@ -998,9 +1019,9 @@ V.set=()=>bar('Paramètres')+`<div class="pad"><h2 class="sec" style="margin-top
  <h2 class="sec">Objectifs</h2><section class="card"><label class="fl">Séances par semaine<input type="number" min="1" max="14" data-f="goal" value="${S.settings.goal}"></label><label class="fl">Dépense calorique par semaine (kcal)<input type="number" min="0" step="100" data-f="kcalGoal" value="${S.settings.kcalGoal}"></label><label class="fl" style="margin:0">Poids idéal (kg)<input inputmode="decimal" data-f="idealW" value="${S.settings.idealW?fN(S.settings.idealW):''}" placeholder="Non défini"></label></section>
  <h2 class="sec">Minuteurs et séance</h2><section class="card"><label class="fl">Repos par défaut (secondes)<input type="number" min="0" step="15" data-f="rest" value="${S.settings.rest}"></label><label class="fl">Poids de la barre (kg)<input inputmode="decimal" data-f="barW" value="${fN(S.settings.barW)}"></label><button class="tg" data-a="tog" data-k="sug"><span class="grow"><b>Conseils du coach</b><small class="meta" style="display:block">Une ligne de conseil sur chaque exercice, selon tes séances précédentes</small></span><span class="sw ${S.settings.sug?'on':''}"></span></button><button class="tg" data-a="tog" data-k="wake"><span class="grow"><b>Maintenir l’écran allumé</b><small class="meta" style="display:block">Pendant la séance, si ton téléphone l’accepte</small></span><span class="sw ${S.settings.wake?'on':''}"></span></button><button class="tg" data-a="tog" data-k="rpe"><span class="grow"><b>Suivi du RPE</b><small class="meta" style="display:block">Colonne d’effort perçu (6 à 10)</small></span><span class="sw ${S.settings.rpe?'on':''}"></span></button></section>
  <h2 class="sec">Données</h2><section class="card"><p class="meta">${SYNC==='ok'?'Sauvegarde automatique sur ton compte Claude : tes données te suivent sur téléphone et ordinateur.':'Tes données sont enregistrées sur ce téléphone. Exporte une sauvegarde de temps en temps, surtout avant de changer de téléphone.'}${SYNC==='ok'&&PEND.size?` <b>Envoi en cours : <span id="syncn">${PEND.size}</span> élément(s).</b> Garde l’app ouverte quelques instants.`:''}</p>
- <button class="btn soft wide" data-a="expJ">${ic('dl')} Exporter le fichier de sauvegarde</button><label class="btn soft wide">Importer un fichier de sauvegarde<input type="file" id="imp" accept=".json,application/json,.csv,text/csv" hidden></label><label class="btn pri wide">Importer mes séances Blast (.csv)<input type="file" id="impb" accept=".csv,text/csv,text/comma-separated-values" multiple hidden></label><p class="meta" style="margin-top:10px">Dans Blast : Paramètres → Exporter les données → Entraînements (CSV). Tu peux choisir plusieurs fichiers (un par année). Les séances déjà importées ne sont pas dupliquées.</p></section>
+ ${snapN()>S.workouts.length+5?`<button class="btn pri wide" data-a="recov">Récupérer ${snapN()-S.workouts.length} séance(s) de la sauvegarde automatique</button>`:''}<button class="btn soft wide" data-a="expJ">${ic('dl')} Exporter le fichier de sauvegarde</button><label class="btn soft wide">Importer un fichier de sauvegarde<input type="file" id="imp" accept=".json,application/json,.csv,text/csv" hidden></label><label class="btn pri wide">Importer mes séances Blast (.csv)<input type="file" id="impb" accept=".csv,text/csv,text/comma-separated-values" multiple hidden></label><p class="meta" style="margin-top:10px">Dans Blast : Paramètres → Exporter les données → Entraînements (CSV). Tu peux choisir plusieurs fichiers (un par année). Les séances déjà importées ne sont pas dupliquées.</p></section>
  <h2 class="sec">Exports CSV</h2><section class="card">${[...new Set(S.workouts.map(w=>new Date(w.start).getFullYear()))].sort((a,b)=>b-a).map(y=>`<button class="lst" data-a="expC" data-y="${y}"><span class="grow">Entraînements ${y}</span><span class="meta">${S.workouts.filter(w=>new Date(w.start).getFullYear()===y).length}</span></button>`).join('')||'<p class="meta">Aucun entraînement à exporter.</p>'}<button class="lst" data-a="expM"><span class="grow">Mensurations</span><span class="meta">${S.measures.length}</span></button></section>
- <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261217-2314</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
+ <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261217-2323</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
 
 /* ---------- rendu & transitions ---------- */
 const TT={home:'<span class="brand"><i></i>Néon Gym</span>',train:'S’entraîner',stats:'Suivre',meas:'Mesurer'};
@@ -1107,7 +1128,7 @@ function importFile(file){if(!file)return;file.text().then(t=>{let d;try{d=JSON.
  if(!d||!Array.isArray(d.workouts)||!Array.isArray(d.routines))return toast('Ce fichier n’est pas une sauvegarde Néon Gym');
  modal('Restaurer la sauvegarde ?',`${d.routines.length} routines, ${d.workouts.length} séances et ${(d.measures||[]).length} mesures. Tes données actuelles seront remplacées.`,[['Annuler'],['Restaurer','pri',()=>{
   for(const c in KEY)S[c].forEach(o=>remote(KEY[c]+'_'+o.id,null));
-  for(const c in KEY)S[c]=Array.isArray(d[c])?d[c]:[];S.settings={...DEF,...(d.settings||{}),seeded:true};EXL=null;memo.clear();pushAll();saveLocal();ui.stack=[];render();toast('Sauvegarde restaurée','check')}]])})}
+  for(const c in KEY)S[c]=Array.isArray(d[c])?d[c]:[];S.settings={...DEF,...(d.settings||{}),seeded:true};EXL=null;memo.clear();pushAll();LD.add('*');saveLocal();ui.stack=[];render();toast('Sauvegarde restaurée','check')}]])})}
 /* ---------- import Blast (CSV) ---------- */
 function parseCSV(text){const rows=[];let row=[],f='',q=false;text=text.replace(/^\uFEFF/,'');for(let i=0;i<text.length;i++){const c=text[i];if(q){if(c==='"'){if(text[i+1]==='"'){f+='"';i++}else q=false}else f+=c}else if(c==='"')q=true;else if(c===','||c===';'&&!text.slice(0,200).includes(',')){row.push(f);f=''}else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(f);f='';if(row.length>1||row[0]!=='')rows.push(row);row=[]}else f+=c}if(f!==''||row.length){row.push(f);rows.push(row)}return rows}
 const BEQ={'machine guidee a poulie':'mgp','poulie vis-a-vis':'pvv','halteres':'hal','machine guidee a levier':'mgl','elastique':'ela','poids du corps':'pdc','barre':'bar','barre ez':'ez','machine smith':'smi','smith machine':'smi','disque':'dis','kettlebell':'kb','poulie':'pou','poulie libre':'pou'};
@@ -1154,6 +1175,7 @@ function askNum(title,val,unit,cb){modal(title,`<input id="askn" inputmode="deci
 
 /* ---------- actions ---------- */
 const A={
+ recov:()=>{let d;try{d=JSON.parse(localStorage.getItem(LS+'.bak')||'null')}catch(e){}if(!d)return;let n=0;for(const c of['routines','workouts','measures','custom']){const have=new Set(S[c].map(o=>o.id));(d[c]||[]).forEach(o=>{if(!have.has(o.id)){S[c].push(o);remote(KEY[c]+'_'+o.id);if(c==='workouts')n++}})}memo.clear();EXL=null;saveLocal();render();toast(n+' séance(s) récupérée(s)','check')},
  tab:d=>{const same=ui.tab===d.t;if(!same){ui.th.push(ui.tab);if(ui.th.length>20)ui.th.shift()}ui.tab=d.t;ui.stack=[];render(!same);scrollTo({top:0,behavior:same?'smooth':'auto'})},
  settings:()=>open('set'),
  back:goBack,
