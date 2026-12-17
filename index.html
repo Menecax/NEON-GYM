@@ -605,13 +605,26 @@ const S={routines:[],workouts:[],measures:[],custom:[],settings:{...DEF},active:
 const LS='neongym.v1';
 try{const d=JSON.parse(localStorage.getItem(LS)||'null');if(d){for(const k of['routines','workouts','measures','custom'])if(Array.isArray(d[k]))S[k]=d[k];S.settings={...DEF,...(d.settings||{})};S.active=d.active||null}}catch(e){}
 if(!S.settings.seeded&&!S.routines.length)S.routines=cl(SEED);
-let saveT;const saveLocal=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}},120)};
-const flush=()=>{clearTimeout(saveT);try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}for(const id in PEND){clearTimeout(tmr[id]);PEND[id]()}};
+let saveT,saveWarn=0;const writeLocal=()=>{try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){if(Date.now()-saveWarn>60000){saveWarn=Date.now();setTimeout(()=>toast('Mémoire du téléphone pleine : exporte une sauvegarde'),0)}}};
+const saveLocal=()=>{clearTimeout(saveT);saveT=setTimeout(writeLocal,120)};
+const flush=()=>{clearTimeout(saveT);writeLocal();savePend();pump(true)};
 addEventListener('pagehide',()=>flush());
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else if(S.active)wake()});
 let DB=null,UID=null,DL=null,AS=null,SYNC='local';const tmr={};
-const PEND={};
-function remote(id,val){if(!DB||!UID)return;clearTimeout(tmr[id]);const run=()=>{delete PEND[id];const ref=DB.doc('data/users/'+UID+'/'+id);Promise.resolve(val===null?ref.delete():ref.set(val)).catch(e=>console.warn('sync',e))};PEND[id]=run;tmr[id]=setTimeout(run,400)}
+/* File d’envoi vers le compte : on retient seulement les clés à envoyer (persistées),
+   la valeur est relue dans l’état au moment de l’envoi. Une clé ne sort de la file
+   qu’après confirmation du serveur ; en cas d’échec on réessaie plus tard. */
+const KEYC={r:'routines',w:'workouts',m:'measures',x:'custom'};
+let PEND=new Set();try{PEND=new Set(JSON.parse(localStorage.getItem(LS+'.pend')||'[]'))}catch(e){}
+const DIRTY={};let pendT,pumpT,inflight=0,backoff=0;
+function savePend(){clearTimeout(pendT);try{localStorage.setItem(LS+'.pend',JSON.stringify([...PEND]))}catch(e){}}
+function valOf(id){if(id==='settings')return S.settings;if(id==='active')return S.active?{a:S.active}:null;const c=KEYC[id[0]],k=id.slice(2),o=c&&S[c].find(x=>x.id===k);return o?{k:c,...o}:null}
+function remote(id){PEND.add(id);DIRTY[id]=(DIRTY[id]||0)+1;clearTimeout(pendT);pendT=setTimeout(savePend,300);clearTimeout(pumpT);pumpT=setTimeout(pump,400)}
+function pump(now){if(!DB||!UID||backoff>Date.now())return;const todo=[...PEND].filter(id=>!pump.f.has(id));
+ for(const id of todo){if(inflight>=(now?8:3))break;inflight++;pump.f.add(id);const v0=DIRTY[id],val=valOf(id),ref=DB.doc('data/users/'+UID+'/'+id);
+  Promise.resolve().then(()=>val===null?ref.delete():ref.set(val)).then(()=>{if(DIRTY[id]===v0){PEND.delete(id);clearTimeout(pendT);pendT=setTimeout(savePend,500)}backoff=0;pump.k=0},e=>{console.warn('sync',e);pump.k=Math.min(5,(pump.k||0)+1);backoff=Date.now()+Math.min(20000,500*2**pump.k)})
+   .finally(()=>{inflight--;pump.f.delete(id);if(document.getElementById('syncn'))document.getElementById('syncn').textContent=PEND.size;clearTimeout(pumpT);pumpT=setTimeout(pump,PEND.size?Math.max(60,backoff-Date.now()):0)})}}
+pump.f=new Set();
 const KEY={routines:'r',workouts:'w',measures:'m',custom:'x'};
 function seedOnce(){if(S.settings.seeded)return;S.settings.seeded=true;saveSet();S.routines.forEach(r=>remote('r_'+r.id,{k:'routines',...r}))}
 function put(col,item){const a=S[col],i=a.findIndex(o=>o.id===item.id);i<0?a.push(item):a[i]=item;if(col==='routines')seedOnce();if(col==='workouts')memo.clear();saveLocal();remote(KEY[col]+'_'+item.id,{k:col,...item})}
@@ -634,13 +647,19 @@ async function boot(tries=0){
    snap.docs.forEach(x=>{const d={...x.data()};if(x.id==='settings')set=d;else if(x.id==='active')act=d.a||null;else if(R[d.k]){const k=d.k;delete d.k;R[k].push(d)}});
    let last=0;try{last=+localStorage.getItem(LS+'.sync')||0}catch(e){}
    const born=o=>{const t=parseInt(String(o.id).slice(0,-4),36);return isFinite(t)?t:0};
-   for(const c in R){const ids=new Set(R[c].map(o=>o.id));S[c].forEach(o=>{if(!ids.has(o.id)&&born(o)>last){R[c].push(o);remote(KEY[c]+'_'+o.id,{k:c,...o})}})}
-   Object.assign(S,R);S.settings={...DEF,...(set||{})};memo.clear();
+   /* fusion sûre : un élément local jamais confirmé par le serveur n’est jamais supprimé */
+   for(const c in R){const loc=new Map(S[c].map(o=>[o.id,o])),out=[],seen=new Set();
+    R[c].forEach(o=>{const key=KEY[c]+'_'+o.id;seen.add(o.id);if(PEND.has(key)){if(loc.has(o.id))out.push(loc.get(o.id))}else out.push(o)});
+    S[c].forEach(o=>{if(seen.has(o.id))return;const key=KEY[c]+'_'+o.id;if(PEND.has(key)||born(o)>last){out.push(o);remote(key)}});
+    R[c]=out}
+   const lost=['workouts','routines','measures'].reduce((a,c)=>a+S[c].filter(o=>!R[c].some(x=>x.id===o.id)).length,0);
+   if(lost>20){try{localStorage.setItem(LS+'.bak',JSON.stringify(S))}catch(e){}}
+   const ls=S.settings;Object.assign(S,R);S.settings=PEND.has('settings')?ls:{...DEF,...(set||{})};memo.clear();
    const la=S.active;if(act&&(!la||(act.u||act.start)>=(la.u||la.start)))S.active=act;else if(la)remote('active',{a:la});
    if(!S.settings.seeded&&!S.routines.length)S.routines=cl(SEED);
    saveLocal();
   }else if(!snap.metadata?.fromCache&&(S.settings.seeded||S.workouts.length||S.measures.length||S.custom.length))pushAll();
-  SYNC='ok';try{localStorage.setItem(LS+'.sync',String(Date.now()))}catch(e){}render();
+  SYNC='ok';try{localStorage.setItem(LS+'.sync',String(Date.now()))}catch(e){}render();pump();
  }catch(e){console.warn('db',e)}
 }
 
@@ -978,10 +997,10 @@ V.libd=({i})=>{const p=PRESETS[i];return bar(esc(p.name))+`<div class="pad"><p c
 V.set=()=>bar('Paramètres')+`<div class="pad"><h2 class="sec" style="margin-top:4px">Profil</h2><section class="card"><label class="fl" style="margin:0">Prénom<input data-f="pname" value="${esc(S.settings.name)}" placeholder="Pour te saluer sur l’accueil" autocomplete="given-name"></label></section>
  <h2 class="sec">Objectifs</h2><section class="card"><label class="fl">Séances par semaine<input type="number" min="1" max="14" data-f="goal" value="${S.settings.goal}"></label><label class="fl">Dépense calorique par semaine (kcal)<input type="number" min="0" step="100" data-f="kcalGoal" value="${S.settings.kcalGoal}"></label><label class="fl" style="margin:0">Poids idéal (kg)<input inputmode="decimal" data-f="idealW" value="${S.settings.idealW?fN(S.settings.idealW):''}" placeholder="Non défini"></label></section>
  <h2 class="sec">Minuteurs et séance</h2><section class="card"><label class="fl">Repos par défaut (secondes)<input type="number" min="0" step="15" data-f="rest" value="${S.settings.rest}"></label><label class="fl">Poids de la barre (kg)<input inputmode="decimal" data-f="barW" value="${fN(S.settings.barW)}"></label><button class="tg" data-a="tog" data-k="sug"><span class="grow"><b>Conseils du coach</b><small class="meta" style="display:block">Une ligne de conseil sur chaque exercice, selon tes séances précédentes</small></span><span class="sw ${S.settings.sug?'on':''}"></span></button><button class="tg" data-a="tog" data-k="wake"><span class="grow"><b>Maintenir l’écran allumé</b><small class="meta" style="display:block">Pendant la séance, si ton téléphone l’accepte</small></span><span class="sw ${S.settings.wake?'on':''}"></span></button><button class="tg" data-a="tog" data-k="rpe"><span class="grow"><b>Suivi du RPE</b><small class="meta" style="display:block">Colonne d’effort perçu (6 à 10)</small></span><span class="sw ${S.settings.rpe?'on':''}"></span></button></section>
- <h2 class="sec">Données</h2><section class="card"><p class="meta">${SYNC==='ok'?'Sauvegarde automatique sur ton compte Claude : tes données te suivent sur téléphone et ordinateur.':'Tes données sont enregistrées sur ce téléphone. Exporte une sauvegarde de temps en temps, surtout avant de changer de téléphone.'}</p>
+ <h2 class="sec">Données</h2><section class="card"><p class="meta">${SYNC==='ok'?'Sauvegarde automatique sur ton compte Claude : tes données te suivent sur téléphone et ordinateur.':'Tes données sont enregistrées sur ce téléphone. Exporte une sauvegarde de temps en temps, surtout avant de changer de téléphone.'}${SYNC==='ok'&&PEND.size?` <b>Envoi en cours : <span id="syncn">${PEND.size}</span> élément(s).</b> Garde l’app ouverte quelques instants.`:''}</p>
  <button class="btn soft wide" data-a="expJ">${ic('dl')} Exporter le fichier de sauvegarde</button><label class="btn soft wide">Importer un fichier de sauvegarde<input type="file" id="imp" accept=".json,application/json,.csv,text/csv" hidden></label><label class="btn pri wide">Importer mes séances Blast (.csv)<input type="file" id="impb" accept=".csv,text/csv,text/comma-separated-values" multiple hidden></label><p class="meta" style="margin-top:10px">Dans Blast : Paramètres → Exporter les données → Entraînements (CSV). Tu peux choisir plusieurs fichiers (un par année). Les séances déjà importées ne sont pas dupliquées.</p></section>
  <h2 class="sec">Exports CSV</h2><section class="card">${[...new Set(S.workouts.map(w=>new Date(w.start).getFullYear()))].sort((a,b)=>b-a).map(y=>`<button class="lst" data-a="expC" data-y="${y}"><span class="grow">Entraînements ${y}</span><span class="meta">${S.workouts.filter(w=>new Date(w.start).getFullYear()===y).length}</span></button>`).join('')||'<p class="meta">Aucun entraînement à exporter.</p>'}<button class="lst" data-a="expM"><span class="grow">Mensurations</span><span class="meta">${S.measures.length}</span></button></section>
- <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261217-2257</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
+ <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261217-2307</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
 
 /* ---------- rendu & transitions ---------- */
 const TT={home:'<span class="brand"><i></i>Néon Gym</span>',train:'S’entraîner',stats:'Suivre',meas:'Mesurer'};
@@ -1122,7 +1141,7 @@ async function importBlast(files){if(!files.length)return;toast('Lecture des fic
   newEx.forEach(x=>{if(!S.custom.some(c=>c.id===x.id))put('custom',x)});EXL=null;
   fresh.forEach(w=>S.workouts.push(w));memo.clear();
   const changed=recomputePRs();const ids=new Set([...fresh.map(w=>w.id),...changed.map(w=>w.id)]);
-  S.workouts.forEach(w=>{if(ids.has(w.id))remote('w_'+w.id,{k:'workouts',...w})});
+  ids.forEach(id=>remote('w_'+id));savePend();
   let nr=0;if(mkR)recentNames.forEach(n=>{const last=list.filter(w=>w.name===n).pop();put('routines',{id:uid(),name:n,folder:'Import Blast',ex:last.ex.map(e=>({x:e.x,note:'',...(e.eq?{eq:e.eq}:{}),...(e.uni?{uni:true}:{}),s:e.s.map(s=>({r:s.r,w:s.w,t:s.t}))}))});nr++});
   memo.clear();saveLocal();ui.stack=[];ui.tab='home';render(true);
   modal('Import terminé',`${fresh.length} séance${fresh.length>1?'s':''} importée${fresh.length>1?'s':''}${nr?` et ${nr} routine${nr>1?'s':''} créée${nr>1?'s':''} dans le dossier « Import Blast »`:''}. Tes records ont été recalculés dans l’ordre chronologique.`,[['Super','pri']])};
