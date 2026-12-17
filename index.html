@@ -1000,7 +1000,7 @@ V.set=()=>bar('Paramètres')+`<div class="pad"><h2 class="sec" style="margin-top
  <h2 class="sec">Données</h2><section class="card"><p class="meta">${SYNC==='ok'?'Sauvegarde automatique sur ton compte Claude : tes données te suivent sur téléphone et ordinateur.':'Tes données sont enregistrées sur ce téléphone. Exporte une sauvegarde de temps en temps, surtout avant de changer de téléphone.'}${SYNC==='ok'&&PEND.size?` <b>Envoi en cours : <span id="syncn">${PEND.size}</span> élément(s).</b> Garde l’app ouverte quelques instants.`:''}</p>
  <button class="btn soft wide" data-a="expJ">${ic('dl')} Exporter le fichier de sauvegarde</button><label class="btn soft wide">Importer un fichier de sauvegarde<input type="file" id="imp" accept=".json,application/json,.csv,text/csv" hidden></label><label class="btn pri wide">Importer mes séances Blast (.csv)<input type="file" id="impb" accept=".csv,text/csv,text/comma-separated-values" multiple hidden></label><p class="meta" style="margin-top:10px">Dans Blast : Paramètres → Exporter les données → Entraînements (CSV). Tu peux choisir plusieurs fichiers (un par année). Les séances déjà importées ne sont pas dupliquées.</p></section>
  <h2 class="sec">Exports CSV</h2><section class="card">${[...new Set(S.workouts.map(w=>new Date(w.start).getFullYear()))].sort((a,b)=>b-a).map(y=>`<button class="lst" data-a="expC" data-y="${y}"><span class="grow">Entraînements ${y}</span><span class="meta">${S.workouts.filter(w=>new Date(w.start).getFullYear()===y).length}</span></button>`).join('')||'<p class="meta">Aucun entraînement à exporter.</p>'}<button class="lst" data-a="expM"><span class="grow">Mensurations</span><span class="meta">${S.measures.length}</span></button></section>
- <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261217-2307</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
+ <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261217-2314</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
 
 /* ---------- rendu & transitions ---------- */
 const TT={home:'<span class="brand"><i></i>Néon Gym</span>',train:'S’entraîner',stats:'Suivre',meas:'Mesurer'};
@@ -1297,19 +1297,21 @@ if('serviceWorker' in navigator&&isSecureContext){
  }).catch(()=>{});
  let reloaded=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(reloaded)return;reloaded=true;location.reload()});
 }
-/* ---------- bouton retour du téléphone ---------- */
+/* ---------- bouton retour du téléphone : ne ferme jamais l’app ----------
+   Chrome ignore les entrées d’historique ajoutées sans geste de l’utilisateur :
+   on garde donc une réserve d’entrées, rechargée à chaque toucher. */
 (()=>{let inFrame=true;try{inFrame=window.top!==window}catch(e){}if(inFrame||!history.pushState)return;
- let guard=false,armed=0;const arm=()=>{if(guard)return;try{history.pushState({ng:1},'');guard=true}catch(e){}};
- try{history.replaceState({ng:0},'')}catch(e){}arm();
- addEventListener('popstate',()=>{guard=false;
-  if(!$('#modal').hidden){closeModal();arm();return}
-  if(document.fullscreenElement){document.exitFullscreen?.();arm();return}
-  if(ui.stack.length){goBack();arm();return}
-  if(ui.tab!=='home'){let t=ui.th.pop();while(t===ui.tab)t=ui.th.pop();ui.tab=t||'home';render(true);scrollTo({top:0});arm();return}
-  if(Date.now()-armed<2200)return; /* 2e appui : on laisse l’app se fermer */
-  armed=Date.now();toast('Appuie encore sur retour pour quitter');setTimeout(()=>{if(!guard)arm()},2200)});
- /* toute nouvelle navigation réarme la protection */
- document.addEventListener('click',()=>{armed=0;if(!guard)setTimeout(arm,0)},true);
+ const MAX=40;let d=0;
+ const fill=()=>{try{while(d<MAX){d++;history.pushState({ng:d},'')}}catch(e){}};
+ try{history.replaceState({ng:0},'')}catch(e){}fill();
+ addEventListener('popstate',e=>{d=+(e.state&&e.state.ng)||0;
+  if(!$('#modal').hidden)closeModal();
+  else if(document.fullscreenElement)document.exitFullscreen?.();
+  else if(ui.stack.length)goBack();
+  else if(ui.tab!=='home'){let t=ui.th.pop();while(t===ui.tab)t=ui.th.pop();ui.tab=t||'home';render(true);scrollTo({top:0})}
+  /* à l’accueil : rien */
+  if(d<MAX)fill()});
+ ['click','touchend','keydown'].forEach(t=>document.addEventListener(t,()=>{if(d<MAX)fill()},true));
 })();
 }
 </script>
