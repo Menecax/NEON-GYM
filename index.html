@@ -544,7 +544,7 @@ let GTOK=null,GEXP=0,GRUN=false;
 const gOK=()=>!!(S.settings.gcid&&isSecureContext&&!/claude/.test(location.hostname));
 function gisLoad(){if(window.google?.accounts?.oauth2)return Promise.resolve();return new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://accounts.google.com/gsi/client';sc.async=true;sc.onload=res;sc.onerror=()=>rej(new Error('Google injoignable'));document.head.appendChild(sc)})}
 function gToken(prompt=''){return new Promise((res,rej)=>{if(GTOK&&Date.now()<GEXP-60000)return res(GTOK);
- const go=()=>{try{const tc=google.accounts.oauth2.initTokenClient({client_id:S.settings.gcid.trim(),scope:'https://www.googleapis.com/auth/drive.file',
+ const go=()=>{try{const tc=google.accounts.oauth2.initTokenClient({client_id:S.settings.gcid.trim(),scope:'https://www.googleapis.com/auth/drive.file',...(S.settings.gmail?{login_hint:S.settings.gmail}:{}),
    callback:r=>{if(r.error)return rej(new Error(r.error));GTOK=r.access_token;GEXP=Date.now()+(+r.expires_in||3600)*1000;res(GTOK)},error_callback:e=>rej(new Error(e?.type||'refus'))});tc.requestAccessToken({prompt})}catch(e){rej(e)}};
  window.google?.accounts?.oauth2?go():gisLoad().then(go,rej)})}
 async function gApi(url,o={}){const t=await gToken();const r=await fetch(url.startsWith('http')?url:'https://www.googleapis.com/drive/v3/'+url,{...o,headers:{Authorization:'Bearer '+t,...(o.headers||{})}});
@@ -556,10 +556,11 @@ async function gFolder(){const st=S.settings,name=(st.gfold||'Néon Gym').trim()
  if(!id){const f=await gApi('files?fields=id',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder'})});id=f.id}
  st.gfid=id;saveSet();return id}
 async function gBackup(auto){if(GRUN)return;GRUN=true;const st=S.settings;
- try{await gToken(auto?'':'consent');const fid=await gFolder(),json=await buildBackup(),name='neon-gym-'+todayStr()+'-'+new Date().toTimeString().slice(0,5).replace(':','h')+'.json';
+ try{await gToken();const fid=await gFolder(),json=await buildBackup(),name='neon-gym-'+todayStr()+'-'+new Date().toTimeString().slice(0,5).replace(':','h')+'.json';
   const b='ng'+uid(),body=`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name,parents:[fid],mimeType:'application/json'})}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${json}\r\n--${b}--`;
   await gApi('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body});
   try{const l=await gApi('files?q='+encodeURIComponent(`'${fid}' in parents and trashed=false and name contains 'neon-gym-'`)+'&orderBy=createdTime desc&pageSize=100&fields=files(id)');for(const f of (l.files||[]).slice(30))await gApi('files/'+f.id,{method:'DELETE'})}catch(e){}
+  if(!st.gmail)try{const u=await gApi('about?fields=user(emailAddress)');if(u?.user?.emailAddress)st.gmail=u.user.emailAddress}catch(e){}
   st.glast=Date.now();st.gerr='';st.gok=true;saveSet();toast(auto?'Sauvegarde automatique envoyée sur Drive':'Sauvegarde envoyée sur Drive','check')}
  catch(e){st.gerr=String(e?.message||e).slice(0,120);saveSet();if(!auto)modal('Sauvegarde Drive impossible',esc(st.gerr)+'<br><br>Vérifie ton identifiant Google et ta connexion, puis réessaie.',[['OK','pri']])}
  finally{GRUN=false;if(ui.tab==='set'||ui.stack.some(x=>x.t==='set'))rerender()}}
@@ -883,7 +884,7 @@ const READY=(async()=>{
   if(legacy){try{localStorage.removeItem(LS);localStorage.removeItem(LS+'.bak');localStorage.removeItem(LS+'.rev')}catch(e){}}
   if(BAKN<S.workouts.length){dirty=true;LD.add('*');await writeLocal(true)}
  }catch(e){IDB=null;IDBFAIL=true}
- clearTimeout(slow);BOOTED=true;if(S.active&&!ui.stack.length){ui.stack=[{t:'w'}];ui.anim=''}rerender();hideSplash();if(S.active)setTimeout(()=>goCur(),400)})();
+ clearTimeout(slow);BOOTED=true;if(gOK()&&S.settings.gok&&navigator.onLine)setTimeout(()=>gisLoad().catch(()=>{}),1500);if(S.active&&!ui.stack.length){ui.stack=[{t:'w'}];ui.anim=''}rerender();hideSplash();if(S.active)setTimeout(()=>goCur(),400)})();
 const flush=()=>{writeLocal();savePend();pump(true)};
 addEventListener('pagehide',()=>flush());
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else{syncFromOther();if(S.active)wake()}});
@@ -1634,7 +1635,7 @@ V.set=()=>bar('Paramètres')+`<div class="pad"><h2 class="sec" style="margin-top
  ${S.settings.glast||S.settings.gerr?`<p class="meta" style="margin:6px 0 0">${S.settings.glast?`Dernière : ${rel(S.settings.glast).toLowerCase()} à ${ftime(S.settings.glast)}`:''}${S.settings.gerr?` <span style="color:#ff6a7c">· ${esc(S.settings.gerr)}</span>`:''}</p>`:''}</section>
  <section class="card"><button class="btn soft wide" data-a="drive">${ic('up')} Partager une sauvegarde</button><button class="btn soft wide" data-a="expJ">${ic('dl')} Exporter</button><label class="btn soft wide">Restaurer une sauvegarde<input type="file" id="imp" accept=".json,application/json,.csv,text/csv" hidden></label><label class="btn soft wide">Importer les données Blast<input type="file" id="impb" accept=".csv,text/csv,text/comma-separated-values" multiple hidden></label><label class="btn soft wide" style="margin-bottom:0">Importer les données Hevy<input type="file" id="imph" accept=".csv,text/csv,text/comma-separated-values" multiple hidden></label></section>
  <h2 class="sec">Exports CSV</h2><section class="card">${[...new Set(S.workouts.map(w=>new Date(w.start).getFullYear()))].sort((a,b)=>b-a).map(y=>`<button class="lst" data-a="expC" data-y="${y}"><span class="grow">Entraînements ${y}</span><span class="meta">${S.workouts.filter(w=>new Date(w.start).getFullYear()===y).length}</span></button>`).join('')||'<p class="meta">Aucun entraînement à exporter.</p>'}<button class="lst" data-a="expM"><span class="grow">Mensurations</span><span class="meta">${S.measures.length}</span></button></section>
- <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261226-1027</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
+ <section class="card"><button class="btn soft wide danger" data-a="wipe" style="margin:0">Tout effacer</button></section><p class="meta c">${exList().length} exercices · ${S.workouts.length} séances · ${S.routines.length} routines</p><p class="credit">Version 20261228-1347</p><p class="credit">Silhouette anatomique : react-native-body-highlighter © 2022 ELABBASSI Hicham, licence MIT.</p></div>`;
 
 /* ---------- rendu & transitions ---------- */
 const TT={home:'<span class="brand"><i></i>Néon Gym</span>',train:'S’entraîner',stats:'Suivre',meas:'Mesurer'};
@@ -2020,7 +2021,7 @@ document.addEventListener('input',e=>{const t=e.target,f=t.dataset.f;if(!f)retur
  else if(f==='rname')ui.draft.name=t.value;else if(f==='rfold')ui.draft.folder=t.value;else if(f==='rnote')ui.draft.note=t.value;
  else if(f==='dr')ui.draft.ex[i].s[j].r=t.value;else if(f==='dw')ui.draft.ex[i].s[j].w=t.value;else if(f==='dn')ui.draft.ex[i].note=t.value;
  else if(f==='plate')$('#plo').innerHTML=plateHtml(num(t.value));
- else if(f==='gcid'){S.settings.gcid=t.value.trim();S.settings.gok=false;GTOK=null;saveSet()}
+ else if(f==='gcid'){S.settings.gcid=t.value.trim();S.settings.gok=false;S.settings.gmail='';GTOK=null;saveSet()}
  else if(f==='gfold'){S.settings.gfold=t.value.trim().slice(0,60);S.settings.gfid='';saveSet()}
  else if(f==='pname'){S.settings.name=t.value.trim().slice(0,30);saveSet()}
  else if(!S.active)return;
